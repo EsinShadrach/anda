@@ -1,0 +1,33 @@
+# Anda's front door: HTTPS (certificates from Let's Encrypt, automatic) and routing.
+# ANDA_DOMAIN is written to ~/anda/.env by deploy.sh: anda.<ip-with-dashes>.sslip.io, which
+# resolves to that IP, so there's a real certificate without owning a domain.
+
+{$ANDA_DOMAIN} {
+	# zstd first (smaller, cheaper), gzip for older browsers. Unlike the default list this
+	# includes HLS playlists: a 2h film's playlists are ~250 KB of text, ~10x smaller packed.
+	# Video segments are already compressed and stay as they are.
+	encode zstd gzip {
+		match {
+			header Content-Type text/*
+			header Content-Type application/json*
+			header Content-Type application/javascript*
+			header Content-Type application/vnd.apple.mpegurl*
+			header Content-Type application/manifest+json*
+			header Content-Type image/svg+xml*
+		}
+	}
+	# LiveKit signalling (voice and camera). The client connects to wss://<host>/livekit/rtc;
+	# the prefix is stripped. Media itself goes straight to the VM on UDP 7882 / TCP 7881.
+	handle_path /livekit/* {
+		reverse_proxy livekit:7880
+	}
+	# Everything else, pages included: the API serves the web app itself.
+	handle {
+		reverse_proxy anda-api:8080
+	}
+}
+
+# The bare IP goes to the real address.
+:80 {
+	redir https://{$ANDA_DOMAIN}{uri}
+}

@@ -1,21 +1,42 @@
-# Anda on the 1 vCPU / 1 GB VM, alongside Pulse. Limits total ~480 MB; measured use is about
-# half that, and the VM has 2 GB of swap as a safety net for spikes. The torrent engine is
-# the big one. The API serves the web app itself (no separate web container).
-# Caddy in ../proxy reaches us on the "edge" network as anda-api / anda-livekit.
-# The only published ports are LiveKit's media ports: WebRTC is UDP and can't go through Caddy.
+# Anda on its own VM (Pantech Starter: 1 vCPU, 2 GB, 25 GB disk). Limits total ~1.2 GB, and
+# the VM has 2 GB of swap as a safety net for spikes. The torrent engine is the big one.
+# The API serves the web app itself (no separate web container); Caddy is the front door.
+# LiveKit publishes its media ports itself: WebRTC is UDP and can't go through Caddy.
 services:
-  # Named anda-api, not api: Compose registers each service's name on every network it joins,
-  # and on the shared "edge" network a plain "api" would answer Pulse's lookups for its own
-  # api (Pulse's nginx then got Anda's API and 502'd).
+  # HTTPS and routing (deploy/caddy/Caddyfile). The folder is mounted, not the file: rsync
+  # replaces files, and a mounted single file would keep showing the old one.
+  caddy:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    environment:
+      ANDA_DOMAIN: ${ANDA_DOMAIN:?set ANDA_DOMAIN in .env (deploy.sh writes it)}
+    volumes:
+      - ./deploy/caddy:/etc/caddy:ro
+      - caddy_data:/data     # certificates; keep this volume or Let's Encrypt re-issues
+      - caddy_config:/config
+    networks: [edge]
+    mem_limit: 64m
+    # Client TCP connections end in this container's network namespace, which doesn't inherit
+    # the host's TCP tuning (see /etc/sysctl.d/90-fast-video.conf on the VM): BBR, and keep the
+    # congestion window between video segment downloads instead of restarting slow start.
+    sysctls:
+      net.ipv4.tcp_congestion_control: bbr
+      net.ipv4.tcp_slow_start_after_idle: 0
+      net.ipv4.tcp_notsent_lowat: 16384
+
   anda-api:
     build: ./server
     restart: unless-stopped
     environment:
       ANDA_SECURE_COOKIE: "true"   # served over HTTPS via Caddy
       ANDA_TRUST_PROXY: "true"     # client IP from X-Forwarded-For, set by Caddy
-      GOMEMLIMIT: 64MiB            # Go heap; leaves room for ffmpeg remuxes (~30 MB each)
+      GOMEMLIMIT: 192MiB           # Go heap; leaves room for ffmpeg remuxes and the 480p encode
       ANDA_TORRENT_URL: http://torrent:11470
-      ANDA_CACHE_GB: "5"           # finished Library films (19 GB disk, shared); least recently watched evicted past this
+      ANDA_CACHE_GB: "8"           # finished Library films (25 GB disk); least recently watched evicted past this
       # Extra Stremio stream addons (comma-separated base URLs), set in ~/anda/.env on the VM.
       # The built-in open films work without any.
       ANDA_STREAM_ADDONS: ${ANDA_STREAM_ADDONS:-}
@@ -36,9 +57,8 @@ services:
       - data:/data                 # SQLite file, films (/data/media) and their HLS (/data/hls); on the VM, deploy/disk.yml puts these on their own disk
     networks:
       default: {}                  # to reach the torrent engine
-      edge:
-        aliases: [anda-api]
-    mem_limit: 128m
+      edge: {}                     # to be reached by Caddy
+    mem_limit: 384m
 
   # Stremio's streaming server: downloads torrents on demand and serves files as seekable
   # HTTP streams to the API's ffmpeg. Internal only (default network, no ports).
@@ -46,10 +66,10 @@ services:
     image: stremio/server:latest
     restart: unless-stopped
     environment:
-      NODE_OPTIONS: --max-old-space-size=160   # Node 14 doesn't size its heap to the container
+      NODE_OPTIONS: --max-old-space-size=320   # Node 14 doesn't size its heap to the container
     volumes:
       - torrent:/root/.stremio-server          # its own bounded cache (2 GB) and settings
-    mem_limit: 256m
+    mem_limit: 512m
     # Downloading is bulk work: under CPU contention it yields to voice (livekit: 2048).
     cpu_shares: 512
 
@@ -61,25 +81,24 @@ services:
     command: ["--config", "/etc/livekit.yaml", "--node-ip", "${LIVEKIT_NODE_IP:-127.0.0.1}"]
     environment:
       LIVEKIT_KEYS: "${LIVEKIT_KEY:-devkey}: ${LIVEKIT_SECRET:-}"
-      GOMEMLIMIT: 64MiB   # it idles around 50 MB; a few small rooms stay well under
+      GOMEMLIMIT: 128MiB  # it idles around 50 MB; a few small rooms stay well under
     volumes:
       - ./deploy/livekit.yaml:/etc/livekit.yaml:ro
     ports:
       - "7881:7881/tcp"   # ICE over TCP
       - "7882:7882/udp"   # media
       - "3478:3478/udp"   # TURN
-    networks:
-      edge:
-        aliases: [anda-livekit]
-    mem_limit: 96m
+    networks: [edge]
+    mem_limit: 192m
     # Voice is real time: on the one vCPU it goes first when the torrent engine or an ffmpeg
     # remux is busy (default share is 1024). Only matters under contention.
     cpu_shares: 2048
 
 networks:
-  edge:
-    external: true
+  edge:       # what Caddy can reach; the torrent engine stays off it
 
 volumes:
   data:
   torrent:
+  caddy_data:
+  caddy_config:

@@ -47,6 +47,12 @@ func TestOutputArgs(t *testing.T) {
 	if got := strings.Join(outputArgs(probe{}, "event"), " "); !strings.Contains(got, "-var_stream_map v:0,name:v ") {
 		t.Errorf("no audio: %s", got)
 	}
+	trans := strings.Join(outputArgsWithVideo(probe{VideoCodec: "hevc", PixFmt: "yuv420p10le"}, "event", true), " ")
+	for _, want := range []string{"-c:v libx264", "-pix_fmt yuv420p", "-preset ultrafast", `scale=trunc(min(1280\,iw)/2)*2:-2`} {
+		if !strings.Contains(trans, want) {
+			t.Errorf("transcode args missing %q in\n%s", want, trans)
+		}
+	}
 	for title, want := range map[string]string{
 		"GalaxyRG - Spider-Man.Across.The.Spider-Verse.2023.1080p.WEBRip.1600MB.DD5.1.x264-GalaxyRG": "",
 		"Film.2019.720p.BluRay": "",
@@ -88,7 +94,7 @@ func TestTracksPipeline(t *testing.T) {
 		t.Fatalf("probe: %+v %v", p, err)
 	}
 	s := &Service{HLSDir: filepath.Join(dir, "hls")}
-	if err := remux(context.Background(), src, s.hlsDir(1), p); err != nil {
+	if err := remux(context.Background(), src, s.hlsDir(1), p, false); err != nil {
 		t.Fatal(err)
 	}
 	master, _ := os.ReadFile(filepath.Join(s.hlsDir(1), "index.m3u8"))
@@ -191,7 +197,7 @@ func TestPrepareAndServe(t *testing.T) {
 	for _, m := range ready {
 		byTitle[m.Title] = m
 	}
-	if len(ready) != 2 || byTitle["Good Film"].Duration < 7.5 || byTitle["Good Film"].VideoCodec != "h264" {
+	if len(ready) != 3 || byTitle["Good Film"].Duration < 7.5 || byTitle["Good Film"].VideoCodec != "h264" {
 		t.Fatalf("ready shelf: %+v", ready)
 	}
 	// AC3 audio was converted to AAC; the video was copied.
@@ -206,20 +212,24 @@ func TestPrepareAndServe(t *testing.T) {
 	if err != nil || !strings.Contains(string(out), "aac") || !strings.Contains(string(vout), "h264") {
 		t.Fatalf("surround HLS codecs: %q %v", out, err)
 	}
-	for _, m := range pending {
-		got, _ := db.MediaByID(ctx, m.ID)
-		if got.Title == "Old Codec" && (got.HLSState != store.HLSIncompatible || !strings.Contains(got.HLSError, "H.264")) {
-			t.Fatalf("old codec: %+v", got)
-		}
+	// Incompatible mpeg4 video was re-encoded to browser-compatible H.264.
+	old := byTitle["Old Codec"]
+	if old.VideoCodec != "mpeg4" || old.HLSState != store.HLSReady {
+		t.Fatalf("old codec: %+v", old)
+	}
+	oldOut, err := exec.Command("ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries", "stream=codec_name,pix_fmt", "-of", "csv=p=0",
+		filepath.Join(s.hlsDir(old.ID), "stream_v.m3u8")).Output()
+	if err != nil || strings.Split(strings.TrimSpace(string(oldOut)), "\n")[0] != "h264,yuv420p" {
+		t.Fatalf("old codec HLS video: %q %v", oldOut, err)
 	}
 	good := byTitle["Good Film"]
 	if _, err := s.Info(ctx, good.ID); err != nil {
 		t.Fatalf("info: %v", err)
 	}
 
-	// A rescan with nothing changed leaves the film ready.
+	// A rescan with nothing changed leaves the films ready.
 	s.scan(ctx)
-	if again, _ := db.ReadyMedia(ctx); len(again) != 2 {
+	if again, _ := db.ReadyMedia(ctx); len(again) != 3 {
 		t.Fatal("rescan un-readied the film")
 	}
 

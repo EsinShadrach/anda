@@ -496,7 +496,7 @@ export function Player({
                 <p className="text-lg font-semibold tracking-[-0.02em] text-fog-50">This release didn&rsquo;t work</p>
                 <p className="text-[14px] leading-relaxed text-fog-300">
                   {progress?.state === "incompatible"
-                    ? "It turned out to need transcoding, which this server can't do."
+                    ? "No playable video stream was found in this file."
                     : "Not enough of it could be downloaded."}{" "}
                   {isHost ? "Pick another stream." : "The host can pick another stream."}
                 </p>
@@ -846,7 +846,7 @@ function PreparingCard({
   const catchingUp = resumeAt > 6;
   const pct = catchingUp
     ? Math.min(100, ((progress?.prepared_seconds ?? 0) / (resumeAt + 6)) * 100)
-    : progress?.direct
+    : progress?.direct || progress?.transcoding
       ? Math.min(100, ((progress.prepared_seconds ?? 0) / (progress.duration || Infinity)) * 100)
       : progress && progress.size_bytes
       ? Math.min(100, (progress.downloaded / progress.size_bytes) * 100)
@@ -861,7 +861,13 @@ function PreparingCard({
           {catchingUp ? `Catching up to ${fmt(resumeAt)}` : `Getting ${title} ready`}
         </p>
         <p className="text-[13px] text-fog-300">
-          {progress?.direct
+          {progress?.transcoding
+            ? progress.direct
+              ? "Converting to H.264 720p from a direct link"
+              : progress.peers > 0
+                ? `Converting to H.264 720p · ${progress.peers} ${progress.peers === 1 ? "peer" : "peers"} · ${formatSpeed(progress.speed)}`
+                : "Converting to H.264 720p"
+            : progress?.direct
             ? "Downloading from a direct link"
             : !progress || progress.peers === 0
             ? "Finding people to download it from"
@@ -875,7 +881,9 @@ function PreparingCard({
         <p className="text-[12px] text-fog-600">
           {catchingUp
             ? "The new release downloads from its start, so it has to reach this point first. The room waits for it."
-            : "Playback can start in a few seconds. It keeps downloading while you watch."}
+            : progress?.transcoding
+              ? "This video needs conversion for browsers, so it prepares slower than usual. Playback starts once the first segments are ready."
+              : "Playback can start in a few seconds. It keeps downloading while you watch."}
         </p>
       )}
     </div>
@@ -883,14 +891,18 @@ function PreparingCard({
 }
 
 function DownloadBadge({ progress }: { progress: import("@/lib/api").Progress }) {
-  const pct = progress.direct
+  const pct = progress.direct || progress.transcoding
     ? Math.round((progress.prepared_seconds / (progress.duration || Infinity)) * 100)
     : progress.size_bytes
       ? Math.round((progress.downloaded / progress.size_bytes) * 100)
       : 0;
   return (
-    <span className="mr-1 inline-flex shrink-0 items-center gap-1.5 rounded-full bg-white/8 px-2.5 py-1 text-[12px] font-medium text-fog-300 tabular-nums" title="Still downloading; you can only skip as far as it's got">
+    <span
+      className="mr-1 inline-flex shrink-0 items-center gap-1.5 rounded-full bg-white/8 px-2.5 py-1 text-[12px] font-medium text-fog-300 tabular-nums"
+      title={progress.transcoding ? "Converting and downloading; you can only skip as far as it's got" : "Still downloading; you can only skip as far as it's got"}
+    >
       <CloudArrowDownIcon size={14} className="text-plum-200" />
+      {progress.transcoding && <span className="max-sm:hidden">Converting · </span>}
       {pct}%{!progress.direct && <span className="max-sm:hidden"> · {formatSpeed(progress.speed)}</span>}
     </span>
   );

@@ -37,6 +37,7 @@ type torrentJobs struct {
 
 type jobProgress struct {
 	preparedSeconds float64
+	transcoding     bool
 	started         time.Time
 	cancel          context.CancelFunc // stops the download and remux
 }
@@ -181,9 +182,15 @@ func (s *Service) prepareTorrent(ctx context.Context, m store.Media, sources []s
 	if err := s.Store.SetProbe(ctx, m.ID, p.VideoCodec, p.AudioCodec, p.Duration); err != nil {
 		log.Error("save probe", "err", err)
 	}
-	if ok, why := compatible(p); !ok {
-		fail(store.HLSIncompatible, errors.New(why))
+	if p.VideoCodec == "" {
+		fail(store.HLSIncompatible, errors.New("no video stream found"))
 		return
+	}
+	ok, why := compatible(p)
+	transcode := !ok
+	if transcode {
+		s.setTranscoding(m.ID, true)
+		log.Info("re-encoding incompatible video", "reason", why, "hdr", isHDR(p), "size", fmt.Sprintf("%dx%d", p.Width, p.Height))
 	}
 
 	dir := s.hlsDir(m.ID)
@@ -197,7 +204,7 @@ func (s *Service) prepareTorrent(ctx context.Context, m store.Media, sources []s
 		fail(store.HLSFailed, err)
 		return
 	}
-	if err := s.remuxLive(ctx, m.ID, src, dir, p); err != nil {
+	if err := s.remuxLive(ctx, m.ID, src, dir, p, transcode); err != nil {
 		fail(store.HLSFailed, err)
 		return
 	}
@@ -209,14 +216,14 @@ func (s *Service) prepareTorrent(ctx context.Context, m store.Media, sources []s
 		log.Error("set hls state", "err", err)
 	}
 	s.removeTorrent(m)
-	log.Info("library film ready", "took", time.Since(start).Round(time.Second), "duration", p.Duration)
+	log.Info("library film ready", "took", time.Since(start).Round(time.Second), "duration", p.Duration, "transcoded", transcode)
 	s.queueRung(m.ID)
 	s.evict(ctx, 0, m.ID) // never the film that just arrived
 }
 
 // remuxLive runs ffmpeg from the torrent stream into an event playlist, recording how
 // much of the film is prepared from its -progress output.
-func (s *Service) remuxLive(ctx context.Context, id int64, url, dir string, p probe) error {
+func (s *Service) remuxLive(ctx context.Context, id int64, url, dir string, p probe, transcode bool) error {
 	args := []string{
 		"-hide_banner", "-loglevel", "error", "-nostdin", "-nostats",
 		// A torrent can stall for a while between pieces; keep waiting rather than give up.
@@ -224,13 +231,20 @@ func (s *Service) remuxLive(ctx context.Context, id int64, url, dir string, p pr
 		"-reconnect", "1", "-reconnect_streamed", "1", "-reconnect_on_network_error", "1", "-reconnect_delay_max", "30",
 		"-protocol_whitelist", netProtocols,
 		"-progress", "pipe:1",
-		"-i", url,
 	}
+	if transcode {
+		args = append(args, "-threads", transcodeThreads())
+	}
+	args = append(args, "-i", url)
 	// "event": the playlists grow while downloading; ENDLIST is appended when done.
-	args = append(args, outputArgs(p, "event")...)
+	args = append(args, outputArgsWithVideo(p, "event", transcode)...)
 	name := "ffmpeg"
+	niceLevel := "10"
+	if transcode {
+		niceLevel = "19"
+	}
 	if nice, err := exec.LookPath("nice"); err == nil {
-		name, args = nice, append([]string{"-n", "10", "ffmpeg"}, args...)
+		name, args = nice, append([]string{"-n", niceLevel, "ffmpeg"}, args...)
 	}
 	cmd := exec.CommandContext(ctx, name, args...)
 	cmd.Dir = dir
@@ -270,6 +284,15 @@ func (s *Service) setPrepared(id int64, sec float64) {
 	}
 }
 
+func (s *Service) setTranscoding(id int64, v bool) {
+	j := s.jobs()
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	if p, ok := j.running[id]; ok {
+		p.transcoding = v
+	}
+}
+
 // removeTorrent drops a torrent from the engine once its film is prepared or abandoned.
 func (s *Service) removeTorrent(m store.Media) {
 	if m.InfoHash == "" || s.Torrent == nil {
@@ -305,7 +328,8 @@ type Progress struct {
 	SizeBytes       int64   `json:"size_bytes"`
 	Speed           float64 `json:"speed"` // bytes/s
 	Peers           int     `json:"peers"`
-	Direct          bool    `json:"direct,omitempty"` // a direct link: no peers or byte counts
+	Direct          bool    `json:"direct,omitempty"`      // a direct link: no peers or byte counts
+	Transcoding     bool    `json:"transcoding,omitempty"` // re-encoding incompatible video to H.264
 }
 
 func (s *Service) Progress(ctx context.Context, id int64) (Progress, error) {
@@ -327,6 +351,7 @@ func (s *Service) Progress(ctx context.Context, id int64) (Progress, error) {
 	j.mu.Lock()
 	if jp, ok := j.running[id]; ok {
 		p.PreparedSeconds = jp.preparedSeconds
+		p.Transcoding = jp.transcoding
 	}
 	j.mu.Unlock()
 	if s.Torrent != nil && m.Source == "torrent" && m.InfoHash != "" {

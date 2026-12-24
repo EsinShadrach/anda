@@ -6,6 +6,7 @@ import {
   ArrowsClockwiseIcon,
   FilmReelIcon,
   LinkSimpleIcon,
+  MagnetIcon,
   MagnifyingGlassIcon,
   PlayIcon,
   WarningCircleIcon,
@@ -26,9 +27,12 @@ type Props = {
   switchAt?: number;
 };
 
-// What the right-hand panel shows: a film already on the server, or a catalog film and
-// its streams.
-type Selection = { kind: "ready"; film: Film } | { kind: "catalog"; film: CatalogFilm; switching?: boolean };
+// What the right-hand panel shows: a film already on the server, a catalog film and
+// its streams, or the form to paste a magnet link directly.
+type Selection =
+  | { kind: "ready"; film: Film }
+  | { kind: "catalog"; film: CatalogFilm; switching?: boolean }
+  | { kind: "magnet" };
 
 const WIDE_MQ = "(min-width: 1024px)";
 function useWide() {
@@ -118,9 +122,18 @@ function Sheet({ onClose, onPick, current, switching: startSwitching, switchAt =
           </div>
         ) : (
           <>
-            <header className="flex shrink-0 flex-wrap items-center gap-x-5 gap-y-3 px-5 pt-3 pb-5 sm:px-9" onPointerDown={(e) => e.target === e.currentTarget && drag.start(e)}>
+            <header className="flex shrink-0 flex-wrap items-center gap-x-4 gap-y-3 px-5 pt-3 pb-5 sm:px-9" onPointerDown={(e) => e.target === e.currentTarget && drag.start(e)}>
               <h2 className="text-[28px] font-semibold tracking-[-0.03em] text-fog-50 max-sm:flex-1 max-sm:text-[22px]">What are we watching?</h2>
               <SearchBox value={query} onChange={setQuery} className="max-sm:order-last max-sm:basis-full" />
+              <Button
+                variant="secondary"
+                onClick={() => setSelected({ kind: "magnet" })}
+                aria-label="Add magnet link"
+                className="h-12 shrink-0 px-4 max-sm:size-11 max-sm:px-0"
+              >
+                <MagnetIcon size={18} />
+                <span className="max-sm:hidden">Add magnet</span>
+              </Button>
               <Button variant="secondary" size="icon" onClick={onClose} aria-label="Close library">
                 <XIcon size={20} />
               </Button>
@@ -156,6 +169,7 @@ function Sheet({ onClose, onPick, current, switching: startSwitching, switchAt =
 }
 
 function detailKey(s: Selection) {
+  if (s.kind === "magnet") return "magnet";
   return s.kind === "ready" ? `r${s.film.id}` : `c${s.film.id}${s.switching ? "s" : ""}`;
 }
 
@@ -362,8 +376,131 @@ function Detail({
   onPick: (id: number) => void;
   className?: string;
 }) {
+  if (selection.kind === "magnet") return <MagnetDetail onPick={onPick} className={className} />;
   if (selection.kind === "ready") return <ReadyDetail film={selection.film} onPick={onPick} className={className} />;
   return <CatalogDetail film={selection.film} switchAt={selection.switching ? switchAt : undefined} onPick={onPick} className={className} />;
+}
+
+function magnetNameHint(raw: string): string {
+  const s = raw.trim();
+  if (!s.toLowerCase().startsWith("magnet:")) return "";
+  try {
+    const q = new URL(s).searchParams;
+    const dn = q.get("dn");
+    if (!dn) return "";
+    const parts = dn
+      .split("\n")
+      .map((l) => l.trim())
+      .filter(Boolean);
+    if (parts.length > 1 && parts[0].toLowerCase() === "torrentio") parts.shift();
+    return parts.join(" · ").slice(0, 120);
+  } catch {
+    return "";
+  }
+}
+
+function MagnetDetail({ onPick, className }: { onPick: (id: number) => void; className: string }) {
+  const [magnet, setMagnet] = useState("");
+  const [title, setTitle] = useState("");
+  const [fileIdx, setFileIdx] = useState("0");
+  const [starting, setStarting] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const inputRef = useRef<HTMLTextAreaElement>(null);
+
+  useEffect(() => {
+    if (matchMedia("(pointer: fine)").matches) inputRef.current?.focus();
+  }, []);
+
+  const hint = magnetNameHint(magnet);
+
+  async function submit(e: React.FormEvent) {
+    e.preventDefault();
+    const trimmed = magnet.trim();
+    if (!trimmed) {
+      setError("Paste a magnet link or 40-character info hash.");
+      return;
+    }
+    const idx = Number.parseInt(fileIdx.trim() || "0", 10);
+    if (!Number.isFinite(idx) || idx < 0) {
+      setError("File index must be 0 or higher.");
+      return;
+    }
+    setStarting(true);
+    setError(null);
+    try {
+      const f = await library.magnet({
+        magnet: trimmed,
+        title: title.trim() || undefined,
+        file_idx: idx,
+      });
+      onPick(f.id);
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : "Couldn't start that magnet link.");
+      setStarting(false);
+    }
+  }
+
+  return (
+    <form onSubmit={submit} className={`enter flex flex-col ${className}`}>
+      <DetailHead name="Add a magnet" meta={["Direct stream or info hash"]} />
+      <p className="mt-3 text-[13px] leading-relaxed text-fog-500">
+        Paste a magnet link or 40-character info hash. If the video isn&rsquo;t browser-ready (HEVC, 10-bit, HDR), Anda converts it to H.264 720p while downloading.
+      </p>
+      <div className="no-scrollbar -mx-1 mt-5 flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto px-1 pb-3">
+        <label className="flex flex-col gap-1.5">
+          <span className="text-[13px] font-semibold text-fog-300">Magnet link or info hash</span>
+          <textarea
+            ref={inputRef}
+            value={magnet}
+            onChange={(e) => {
+              setMagnet(e.target.value);
+              if (error) setError(null);
+            }}
+            placeholder="magnet:?xt=urn:btih:…"
+            rows={4}
+            autoComplete="off"
+            autoCorrect="off"
+            spellCheck={false}
+            className="w-full resize-none rounded-[20px] bg-ink-700 px-4 py-3 font-mono text-[13px] leading-relaxed text-fog-50 outline-none placeholder:text-fog-600 focus:shadow-[0_0_0_2px_var(--color-plum-600)]"
+          />
+        </label>
+        <div className="flex gap-3">
+          <label className="flex min-w-0 flex-1 flex-col gap-1.5">
+            <span className="text-[13px] font-semibold text-fog-300">Title (optional)</span>
+            <input
+              value={title}
+              onChange={(e) => setTitle(e.target.value)}
+              placeholder={hint || "Shown in the room"}
+              autoComplete="off"
+              className="h-11 w-full rounded-[16px] bg-ink-700 px-4 text-[14px] text-fog-50 outline-none placeholder:text-fog-600 focus:shadow-[0_0_0_2px_var(--color-plum-600)]"
+            />
+          </label>
+          <label className="flex w-20 shrink-0 flex-col gap-1.5">
+            <span className="text-[13px] font-semibold text-fog-300">File #</span>
+            <input
+              type="number"
+              min={0}
+              step={1}
+              value={fileIdx}
+              onChange={(e) => setFileIdx(e.target.value)}
+              className="h-11 w-full rounded-[16px] bg-ink-700 px-3 text-center text-[14px] text-fog-50 tabular-nums outline-none focus:shadow-[0_0_0_2px_var(--color-plum-600)]"
+            />
+          </label>
+        </div>
+        <p className="text-[12px] leading-relaxed text-fog-600">
+          Tip: a local URL like <span className="font-mono">localhost:11470/&lt;hash&gt;/0</span> only works on your own computer — paste the magnet link or the 40-character hash instead.
+        </p>
+      </div>
+      {error && (
+        <p role="alert" className="enter mb-3 flex items-center gap-2 text-[14px] text-danger">
+          <WarningCircleIcon size={17} weight="fill" className="shrink-0" /> {error}
+        </p>
+      )}
+      <Button type="submit" size="xl" loading={starting} disabled={!magnet.trim()} className="w-full shrink-0">
+        <PlayIcon size={20} weight="fill" /> Put it on
+      </Button>
+    </form>
+  );
 }
 
 function ReadyDetail({ film, onPick, className }: { film: Film; onPick: (id: number) => void; className: string }) {
@@ -400,6 +537,7 @@ function CatalogDetail({
   const [data, setData] = useState<{ meta: FilmDetails; streams: LibraryStream[]; hidden: Record<string, number>; failed?: string[] } | null>(null);
   const [error, setError] = useState(false);
   const [attempt, setAttempt] = useState(0);
+  const [showConvertible, setShowConvertible] = useState(false);
   const [chosen, setChosen] = useState<string | null>(null);
   const [starting, setStarting] = useState(false);
   const [pickError, setPickError] = useState<string | null>(null);
@@ -408,22 +546,23 @@ function CatalogDetail({
     const ac = new AbortController();
     setError(false);
     setData(null);
-    library.streams(film.id, ac.signal).then(
+    library.streams(film.id, ac.signal, showConvertible).then(
       (d) => {
         setData(d);
-        setChosen(d.streams[0]?.key ?? null); // the sources list their best first
+        setChosen((prev) => (prev && d.streams.some((s) => s.key === prev) ? prev : (d.streams[0]?.key ?? null)));
       },
       (e: Error) => e.name !== "AbortError" && setError(true),
     );
     return () => ac.abort();
-  }, [film.id, attempt]);
+  }, [film.id, attempt, showConvertible]);
 
   async function play() {
     if (!chosen) return;
+    const picked = data?.streams.find((s) => s.key === chosen);
     setStarting(true);
     setPickError(null);
     try {
-      const f = await library.prepare(film.id, chosen);
+      const f = await library.prepare(film.id, chosen, picked?.needs_transcode);
       onPick(f.id);
     } catch (e) {
       setPickError(e instanceof ApiError ? e.message : "Couldn't start that stream.");
@@ -432,7 +571,10 @@ function CatalogDetail({
   }
 
   const meta = data?.meta;
-  const hiddenCount = data ? Object.values(data.hidden).reduce((a, b) => a + b, 0) : 0;
+  const hiddenVideo = data?.hidden.video ?? 0;
+  const hiddenCount = data
+    ? Object.entries(data.hidden).reduce((a, [k, v]) => (showConvertible && k === "video" ? a : a + v), 0)
+    : 0;
 
   return (
     <div className={`enter flex flex-col ${className}`}>
@@ -460,14 +602,21 @@ function CatalogDetail({
           </ul>
         ) : data.streams.length === 0 ? (
           <div className="rounded-[22px] bg-ink-700 p-5 text-[14px] leading-relaxed text-fog-300">
-            <p className="font-semibold text-fog-100">No streams this server can play</p>
+            <p className="font-semibold text-fog-100">No direct-play streams</p>
             <p className="mt-1 text-fog-500">
-              {hiddenCount > 0
-                ? `${hiddenCount} found, but they need video transcoding (HEVC, 10-bit, WebM) or are over 4 GB.`
-                : data.failed?.length
-                  ? `${data.failed.join(" and ")} didn't answer, so there's nothing to show yet.`
-                  : "None of the configured sources have this film."}
+              {hiddenVideo > 0
+                ? `${hiddenVideo} found that need video conversion (HEVC, 10-bit, HDR, WebM). Converting takes longer on a small server.`
+                : hiddenCount > 0
+                  ? `${hiddenCount} found, but they're over 4 GB or unsupported.`
+                  : data.failed?.length
+                    ? `${data.failed.join(" and ")} didn't answer, so there's nothing to show yet.`
+                    : "None of the configured sources have this film."}
             </p>
+            {hiddenVideo > 0 && !showConvertible && (
+              <Button variant="secondary" onClick={() => setShowConvertible(true)} className="mt-3">
+                <ArrowsClockwiseIcon size={18} /> Show {hiddenVideo} needing conversion
+              </Button>
+            )}
             {data.failed?.length ? (
               <Button variant="secondary" onClick={() => setAttempt((n) => n + 1)} className="mt-3">
                 <ArrowClockwiseIcon size={18} /> Try again
@@ -483,7 +632,18 @@ function CatalogDetail({
             ))}
           </ul>
         )}
-        {data && data.streams.length > 0 && hiddenCount > 0 && <p className="mt-3 text-[12px] leading-relaxed text-fog-600">{hiddenText(data.hidden)}</p>}
+        {data && data.streams.length > 0 && hiddenVideo > 0 && (
+          <button
+            type="button"
+            onClick={() => setShowConvertible((v) => !v)}
+            className="mt-3 text-[12px] font-medium text-plum-200 hover:underline"
+          >
+            {showConvertible ? "Hide streams needing conversion" : `Show ${hiddenVideo} needing conversion (HEVC, 10-bit, HDR)`}
+          </button>
+        )}
+        {data && data.streams.length > 0 && hiddenCount > 0 && (
+          <p className="mt-2 text-[12px] leading-relaxed text-fog-600">{hiddenText(showConvertible ? { ...data.hidden, video: 0 } : data.hidden)}</p>
+        )}
         {data && data.streams.length > 0 && data.failed?.length ? (
           <p className="mt-2 text-[12px] leading-relaxed text-fog-600">{data.failed.join(" and ")} didn&rsquo;t answer; showing the rest.</p>
         ) : null}
@@ -539,6 +699,11 @@ function StreamRow({
         <span className="truncate text-[16px] font-semibold text-fog-50">{s.quality ?? s.release}</span>
         <span className="flex min-w-0 items-center gap-1 text-[13px] text-fog-500">
           <span className="truncate">{detail}</span>
+          {s.needs_transcode && (
+            <span className="shrink-0 text-away" title="Will be converted to H.264 720p while downloading">
+              · Converts
+            </span>
+          )}
           {s.kbps ? (
             <span
               className={`shrink-0 ${heavy ? "text-away" : ""}`}

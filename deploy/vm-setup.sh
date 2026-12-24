@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# One-time setup of a fresh Ubuntu 24.04 VM for the proxy, Pulse and Anda. Safe to run again.
+# One-time setup of a fresh Ubuntu 24.04 VM for Anda. Safe to run again.
 # Usage, from the Mac: ssh -i <key> ubuntu@<ip> 'sudo bash -s' < deploy/vm-setup.sh
 set -euo pipefail
 
@@ -26,7 +26,7 @@ fi
 swapon --show | grep -q /swapfile || swapon /swapfile
 grep -q '^/swapfile ' /etc/fstab || echo '/swapfile none swap sw 0 0' >> /etc/fstab
 
-echo "==> Delivery tuning (Caddy's container gets the TCP ones through sysctls: in proxy/docker-compose.yml)"
+echo "==> Delivery tuning (Caddy's container gets the TCP ones through sysctls: in docker-compose.yml)"
 echo tcp_bbr > /etc/modules-load.d/bbr.conf
 modprobe tcp_bbr
 cat > /etc/sysctl.d/90-fast-video.conf <<'EOF'
@@ -42,9 +42,6 @@ net.core.wmem_max = 7500000
 vm.swappiness = 10
 EOF
 sysctl -q --system
-
-echo "==> edge network"
-docker network inspect edge >/dev/null 2>&1 || docker network create edge
 
 docker --version
 docker compose version

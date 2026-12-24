@@ -42,6 +42,12 @@ var textSubs = map[string]bool{"subrip": true, "srt": true, "ass": true, "ssa": 
 // outputArgs maps and encodes the streams into the HLS layout above, plus a WebVTT output
 // per text subtitle. playlistType is "vod" (a finished file) or "event" (still arriving).
 func outputArgs(p probe, playlistType string) []string {
+	return outputArgsWithVideo(p, playlistType, false)
+}
+
+// outputArgsWithVideo is like outputArgs, re-encoding video to browser-compatible 8-bit
+// H.264 (capped at 1280px wide, tone-mapping HDR when zscale is available) when transcode is true.
+func outputArgsWithVideo(p probe, playlistType string, transcode bool) []string {
 	audio := p.Audio
 	if len(audio) > maxAudio {
 		audio = audio[:maxAudio]
@@ -50,9 +56,30 @@ func outputArgs(p probe, playlistType string) []string {
 	for _, a := range audio {
 		args = append(args, "-map", fmt.Sprintf("0:a:%d", a.Index))
 	}
-	// Video is always copied (one vCPU can't transcode it). AAC audio is copied too; any
-	// other audio (AC3, DTS, TrueHD...) becomes AAC stereo, which costs little per track.
-	args = append(args, "-c:v", "copy")
+	if !transcode {
+		// Video is copied when already browser-compatible. AAC audio is copied too; any
+		// other audio (AC3, DTS, TrueHD...) becomes AAC stereo, which costs little per track.
+		args = append(args, "-c:v", "copy")
+	} else {
+		threads := transcodeThreads()
+		vf := `scale=trunc(min(1280\,iw)/2)*2:-2,format=yuv420p`
+		hdr := isHDR(p) && hasZscale()
+		if hdr {
+			vf = `zscale=t=linear:npl=100,format=gbrpf32le,zscale=p=bt709,tonemap=tonemap=hable:desat=0,zscale=t=bt709:m=bt709:r=tv,scale=trunc(min(1280\,iw)/2)*2:-2,format=yuv420p`
+		}
+		args = append(args,
+			"-filter_threads", threads,
+			"-vf", vf,
+			"-c:v", "libx264", "-preset", "ultrafast", "-crf", "24",
+			"-profile:v", "high", "-pix_fmt", "yuv420p",
+			"-maxrate", "2500k", "-bufsize", "5000k",
+			"-g", "48", "-keyint_min", "48", "-sc_threshold", "0",
+			"-threads", threads,
+		)
+		if hdr {
+			args = append(args, "-color_primaries", "bt709", "-color_trc", "bt709", "-colorspace", "bt709")
+		}
+	}
 	for i, a := range audio {
 		if a.Codec == "aac" {
 			args = append(args, fmt.Sprintf("-c:a:%d", i), "copy")

@@ -50,7 +50,7 @@ func TestLowRung(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := remux(context.Background(), src, s.hlsDir(id), p); err != nil {
+		if err := remux(context.Background(), src, s.hlsDir(id), p, false); err != nil {
 			t.Fatal(err)
 		}
 		return s.hlsDir(id)

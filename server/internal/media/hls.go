@@ -8,8 +8,10 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"anda/internal/store"
@@ -18,13 +20,18 @@ import (
 // probe is what ffprobe says about a file: its first video stream, every audio and
 // subtitle stream, and the duration.
 type probe struct {
-	VideoCodec string
-	Profile    string
-	PixFmt     string
-	AudioCodec string // the first audio track's
-	Audio      []streamInfo
-	Subs       []streamInfo
-	Duration   float64
+	VideoCodec     string
+	Profile        string
+	PixFmt         string
+	Width          int
+	Height         int
+	ColorTransfer  string // e.g. smpte2084 (HDR10), arib-std-b67 (HLG)
+	ColorPrimaries string // e.g. bt2020
+	ColorSpace     string // e.g. bt2020nc
+	AudioCodec     string // the first audio track's
+	Audio          []streamInfo
+	Subs           []streamInfo
+	Duration       float64
 }
 
 // netProtocols limits ffmpeg to plain network reads for URL inputs, so a crafted source
@@ -42,12 +49,17 @@ func runProbe(ctx context.Context, path string) (probe, error) {
 	}
 	var raw struct {
 		Streams []struct {
-			CodecType   string                           `json:"codec_type"`
-			CodecName   string                           `json:"codec_name"`
-			Profile     string                           `json:"profile"`
-			PixFmt      string                           `json:"pix_fmt"`
-			Tags        struct{ Language, Title string } `json:"tags"`
-			Disposition struct {
+			CodecType      string                           `json:"codec_type"`
+			CodecName      string                           `json:"codec_name"`
+			Profile        string                           `json:"profile"`
+			PixFmt         string                           `json:"pix_fmt"`
+			Width          int                              `json:"width"`
+			Height         int                              `json:"height"`
+			ColorTransfer  string                           `json:"color_transfer"`
+			ColorPrimaries string                           `json:"color_primaries"`
+			ColorSpace     string                           `json:"color_space"`
+			Tags           struct{ Language, Title string } `json:"tags"`
+			Disposition    struct {
 				Default, Forced, Comment int
 			} `json:"disposition"`
 		} `json:"streams"`
@@ -68,6 +80,8 @@ func runProbe(ctx context.Context, path string) (probe, error) {
 		case "video":
 			if p.VideoCodec == "" {
 				p.VideoCodec, p.Profile, p.PixFmt = s.CodecName, s.Profile, s.PixFmt
+				p.Width, p.Height = s.Width, s.Height
+				p.ColorTransfer, p.ColorPrimaries, p.ColorSpace = s.ColorTransfer, s.ColorPrimaries, s.ColorSpace
 			}
 		case "audio":
 			if p.AudioCodec == "" {
@@ -85,8 +99,8 @@ func runProbe(ctx context.Context, path string) (probe, error) {
 }
 
 // compatible reports whether browsers can play the video as it is, so no video encoding
-// is needed. One vCPU can't transcode video in real time, so anything else is hidden until
-// the VM grows (plan: "Changes for this VM"). Audio is different: see outputArgs.
+// is needed. Anything else (HEVC, AV1, VP9, 10-bit, HDR, etc.) is re-encoded to 8-bit
+// H.264 on demand. Audio is handled separately: see outputArgs.
 func compatible(p probe) (bool, string) {
 	if p.VideoCodec != "h264" {
 		return false, "video is " + orNone(p.VideoCodec) + ", browsers need H.264"
@@ -100,6 +114,36 @@ func compatible(p probe) (bool, string) {
 	return true, ""
 }
 
+func isHDR(p probe) bool {
+	trc := strings.ToLower(p.ColorTransfer)
+	prim := strings.ToLower(p.ColorPrimaries)
+	return trc == "smpte2084" || trc == "arib-std-b67" || strings.HasPrefix(prim, "bt2020")
+}
+
+var (
+	zscaleOnce sync.Once
+	zscaleOK   bool
+)
+
+// hasZscale reports whether ffmpeg was built with both zscale and tonemap filters
+// (needed for proper HDR-to-SDR tone mapping).
+func hasZscale() bool {
+	zscaleOnce.Do(func() {
+		out, err := exec.Command("ffmpeg", "-hide_banner", "-filters").Output()
+		if err != nil {
+			return
+		}
+		s := string(out)
+		zscaleOK = strings.Contains(s, " zscale ") && strings.Contains(s, " tonemap ")
+	})
+	return zscaleOK
+}
+
+// transcodeThreads caps ffmpeg threads so re-encoding stays inside the container's memory limit.
+func transcodeThreads() string {
+	return strconv.Itoa(min(max(runtime.NumCPU(), 1), 2))
+}
+
 func orNone(s string) string {
 	if s == "" {
 		return "missing"
@@ -107,9 +151,9 @@ func orNone(s string) string {
 	return s
 }
 
-// remux copies the streams into fMP4 HLS segments. It writes to a temp dir and swaps it in
-// only when complete, so a player never sees half a film.
-func remux(ctx context.Context, src, dst string, p probe) error {
+// remux copies (or, when transcode is true, re-encodes) the streams into fMP4 HLS segments.
+// It writes to a temp dir and swaps it in only when complete, so a player never sees half a film.
+func remux(ctx context.Context, src, dst string, p probe, transcode bool) error {
 	tmp := dst + ".tmp"
 	if err := os.RemoveAll(tmp); err != nil {
 		return err
@@ -120,11 +164,20 @@ func remux(ctx context.Context, src, dst string, p probe) error {
 	if err := writeTracks(tmp, p); err != nil {
 		return err
 	}
-	args := append([]string{"-hide_banner", "-loglevel", "error", "-nostdin", "-i", src}, outputArgs(p, "vod")...)
+	args := []string{"-hide_banner", "-loglevel", "error", "-nostdin"}
+	if transcode {
+		args = append(args, "-threads", transcodeThreads())
+	}
+	args = append(args, "-i", src)
+	args = append(args, outputArgsWithVideo(p, "vod", transcode)...)
 	name := "ffmpeg"
-	// Low priority: a remux shares the one vCPU with everything else on the VM.
+	// Low priority: shares the CPU with everything else on the VM.
+	niceLevel := "10"
+	if transcode {
+		niceLevel = "19"
+	}
 	if nice, err := exec.LookPath("nice"); err == nil {
-		name, args = nice, append([]string{"-n", "10", "ffmpeg"}, args...)
+		name, args = nice, append([]string{"-n", niceLevel, "ffmpeg"}, args...)
 	}
 	cmd := exec.CommandContext(ctx, name, args...)
 	cmd.Dir = tmp
@@ -142,7 +195,7 @@ func remux(ctx context.Context, src, dst string, p probe) error {
 	return os.Rename(tmp, dst)
 }
 
-// prepare probes one film and remuxes it if the browser can play its streams.
+// prepare probes one film and remuxes (or re-encodes) it so browsers can play it.
 func (s *Service) prepare(ctx context.Context, m store.Media) {
 	log := s.Log.With("media", m.ID, "title", m.Title)
 	if err := s.Store.SetHLSState(ctx, m.ID, store.HLSRemuxing, ""); err != nil {
@@ -167,14 +220,23 @@ func (s *Service) prepare(ctx context.Context, m store.Media) {
 	if err := s.Store.SetProbe(ctx, m.ID, p.VideoCodec, p.AudioCodec, p.Duration); err != nil {
 		log.Error("save probe", "err", err)
 	}
-	if ok, why := compatible(p); !ok {
-		fail(store.HLSIncompatible, errors.New(why))
+	if p.VideoCodec == "" {
+		fail(store.HLSIncompatible, errors.New("no video stream found"))
 		return
+	}
+	ok, why := compatible(p)
+	transcode := !ok
+	if transcode {
+		log.Info("re-encoding incompatible video", "reason", why, "hdr", isHDR(p), "size", fmt.Sprintf("%dx%d", p.Width, p.Height))
 	}
 
 	start := time.Now()
-	rctx, cancel := context.WithTimeout(ctx, 20*time.Minute)
-	err = remux(rctx, src, s.hlsDir(m.ID), p)
+	timeout := 20 * time.Minute
+	if transcode {
+		timeout = time.Duration(p.Duration)*time.Second*6 + 30*time.Minute
+	}
+	rctx, cancel := context.WithTimeout(ctx, timeout)
+	err = remux(rctx, src, s.hlsDir(m.ID), p, transcode)
 	cancel()
 	if err != nil {
 		fail(store.HLSFailed, err)
@@ -184,7 +246,7 @@ func (s *Service) prepare(ctx context.Context, m store.Media) {
 		log.Error("set hls state", "err", err)
 		return
 	}
-	log.Info("hls ready", "took", time.Since(start).Round(time.Millisecond), "duration", p.Duration)
+	log.Info("hls ready", "took", time.Since(start).Round(time.Millisecond), "duration", p.Duration, "transcoded", transcode)
 	s.queueRung(m.ID)
 }
 

@@ -112,6 +112,7 @@ export type LibraryStream = {
   seeders?: number;
   direct?: boolean; // a direct link rather than a torrent
   kbps?: number; // estimated bitrate (size / runtime)
+  needs_transcode?: boolean; // will be re-encoded to H.264 720p before playing
 };
 
 export type Progress = {
@@ -124,22 +125,25 @@ export type Progress = {
   speed: number;
   peers: number;
   direct?: boolean; // a direct link: no peers, and downloaded/speed aren't known
+  transcoding?: boolean; // re-encoding incompatible video to H.264
 };
 
 export const library = {
   ready: () => request<{ films: Film[] }>("GET", "/api/library/ready").then((r) => r.films),
   search: (q: string, signal?: AbortSignal) =>
     requestWith<{ films: CatalogFilm[] }>(`/api/library/search?q=${encodeURIComponent(q)}`, signal).then((r) => r.films),
-  streams: (id: string, signal?: AbortSignal) =>
+  streams: (id: string, signal?: AbortSignal, includeVideo?: boolean) =>
     requestWith<{ meta: FilmDetails; streams: LibraryStream[]; hidden: Record<string, number>; failed?: string[] }>(
-      `/api/library/${encodeURIComponent(id)}/streams`,
+      `/api/library/${encodeURIComponent(id)}/streams${includeVideo ? "?include=video" : ""}`,
       signal,
     ),
-  prepare: (id: string, key: string) =>
+  prepare: (id: string, key: string, transcode?: boolean) =>
     request<{ film: { id: number; title: string; state: string } }>(
       "POST",
-      `/api/library/${encodeURIComponent(id)}/streams/${encodeURIComponent(key)}/prepare`,
+      `/api/library/${encodeURIComponent(id)}/streams/${encodeURIComponent(key)}/prepare${transcode ? "?transcode=1" : ""}`,
     ).then((r) => r.film),
+  magnet: (input: { magnet: string; title?: string; file_idx?: number; catalog_id?: string }) =>
+    request<{ film: { id: number; title: string; state: string } }>("POST", "/api/library/magnet", input).then((r) => r.film),
   progress: (mediaId: number) => request<Progress>("GET", `/api/media/${mediaId}/progress`),
 };
 

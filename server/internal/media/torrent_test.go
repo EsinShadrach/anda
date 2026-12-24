@@ -138,13 +138,19 @@ func TestTorrentPrepareAndEvict(t *testing.T) {
 		t.Fatalf("second pick: %+v %v", again, err)
 	}
 
-	// A release browsers can't play is caught by ffprobe and never gets a playlist.
+	// A release browsers can't play directly is re-encoded to 8-bit H.264 instead of rejected.
 	b, _ := s.PrepareTorrent(ctx, store.TorrentMedia{Title: "Bad", InfoHash: bad}, nil)
-	if got := waitState(b.ID, store.HLSIncompatible); !strings.Contains(got.HLSError, "H.264") {
-		t.Fatalf("incompatible reason: %q", got.HLSError)
+	got := waitState(b.ID, store.HLSReady)
+	if got.VideoCodec != "mpeg4" || got.Status != "ready" {
+		t.Fatalf("transcoded film row: %+v", got)
 	}
-	if _, err := os.Stat(s.hlsDir(b.ID)); !os.IsNotExist(err) {
-		t.Fatal("incompatible film left files behind")
+	vout, err := exec.Command("ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries", "stream=codec_name,pix_fmt", "-of", "csv=p=0",
+		filepath.Join(s.hlsDir(b.ID), "stream_v.m3u8")).Output()
+	if err != nil {
+		t.Fatalf("probe transcoded output: %v", err)
+	}
+	if first := strings.Split(strings.TrimSpace(string(vout)), "\n")[0]; first != "h264,yuv420p" {
+		t.Fatalf("transcoded video stream = %q, want h264,yuv420p", strings.TrimSpace(string(vout)))
 	}
 
 	// Eviction: with the cache capped below two films, preparing the second evicts the

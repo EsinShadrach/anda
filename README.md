@@ -93,20 +93,21 @@ The API reads its settings from environment variables:
 
 ## Deploying
 
-`docker-compose.yml` runs three containers:
+`docker-compose.yml` runs four containers:
 
 | Container | Image | What it does |
 |---|---|---|
+| `caddy` | `caddy` | HTTPS, and routing to the other two public services |
 | `anda-api` | Alpine with ffmpeg | The API, which also serves the web app |
 | `torrent` | `stremio/server` | Library downloads |
 | `livekit` | `livekit/livekit-server` | Voice and camera |
 
-`deploy.sh` builds everything on your machine: the Go binary is cross-compiled for linux/amd64, and the web app is exported. It then copies the result to the server with rsync and runs `docker compose up`. The server only needs Docker. Set `HOST` and `KEY` to point it at your own server.
+`deploy.sh` builds everything on your machine: the Go binary is cross-compiled for linux/amd64, and the web app is exported. It then copies the result to the server with rsync and runs `docker compose up`. The server only needs Docker. To point it at your own server, set `HOST` (`user@ip`) and `KEY`, and set `VM=` (empty) unless it's a Pantech VM. The site is served at `anda.<ip-with-dashes>.sslip.io`; set `DOMAIN` to use a domain of yours.
 
 What the setup expects:
 
-- **A reverse proxy in front.** Anda's containers don't publish ports for HTTP. They join an external Docker network called `edge`, where a reverse proxy (Caddy, in our case) reaches them. Route `/livekit/*` to `anda-livekit:7880` with the prefix removed, and everything else to `anda-api:8080`.
-- **LiveKit's media ports open.** LiveKit is the one container that publishes ports, because WebRTC media can't go through the proxy: UDP 7882, TCP 7881 and UDP 3478. Open them in the server's firewall.
+- **Web ports open.** TCP 80 and 443, plus UDP 443 for HTTP/3. Caddy gets the certificate by itself.
+- **LiveKit's media ports open.** WebRTC media can't go through Caddy, so LiveKit publishes its own: UDP 7882, TCP 7881 and UDP 3478. Open them in the server's firewall.
 - **Secrets on the server.** On its first run, `deploy.sh` generates LiveKit's key and secret into `.env` on the server. That file is never synced or committed.
 - **Optional: data on its own disk.** `deploy/disk.yml` keeps the database and films on a separately mounted disk. To use it, set `COMPOSE_FILE=docker-compose.yml:deploy/disk.yml` in the server's `.env`.
 

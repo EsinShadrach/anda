@@ -22,7 +22,8 @@ type Stream struct {
 	Direct    bool   `json:"direct,omitempty"` // a direct link, not a torrent
 	// Kbps estimates the stream's bitrate from its size and the film's runtime, so the host
 	// can see what a slow connection will struggle with. 0 when either is unknown.
-	Kbps int `json:"kbps,omitempty"`
+	Kbps           int  `json:"kbps,omitempty"`
+	NeedsTranscode bool `json:"needs_transcode,omitempty"` // hidden by default; re-encoded to H.264 when picked
 
 	hidden    string // why it's filtered out, "" if shown
 	infoHash  string

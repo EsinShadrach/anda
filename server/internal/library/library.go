@@ -68,6 +68,7 @@ func (s *Service) init() {
 func (s *Service) Register(mux *http.ServeMux) {
 	s.init()
 	mux.HandleFunc("GET /api/library/search", s.handleSearch)
+	mux.HandleFunc("POST /api/library/magnet", s.handleMagnet)
 	mux.HandleFunc("GET /api/library/{id}/streams", s.handleStreams)
 	mux.HandleFunc("POST /api/library/{id}/streams/{key}/prepare", s.handlePrepare)
 	mux.HandleFunc("GET /api/library/{id}/subtitles", s.handleSubtitles)
@@ -169,13 +170,18 @@ func (s *Service) handleStreams(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
+	includeVideo := r.URL.Query().Get("include") == "video"
 	set := s.streamList(r.Context(), id)
 	shown := []Stream{}
 	hidden := map[string]int{}
 	for _, st := range set.streams {
 		if st.hidden != "" {
 			hidden[st.hidden]++
-			continue
+			if includeVideo && st.hidden == "video" {
+				st.NeedsTranscode = true
+			} else {
+				continue
+			}
 		}
 		if mins := runtimeMinutes(m.Runtime); mins > 0 && st.SizeBytes > 0 {
 			st.Kbps = int(float64(st.SizeBytes) * 8 / (mins * 60) / 1000)
@@ -198,10 +204,11 @@ func (s *Service) handlePrepare(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id, key := r.PathValue("id"), r.PathValue("key")
+	allowTranscode := r.URL.Query().Get("transcode") == "1"
 	// Only streams we listed ourselves: a client can't make the server fetch an arbitrary torrent.
 	var pick *Stream
 	for _, st := range s.streamList(r.Context(), id).streams {
-		if st.Key == key && st.hidden == "" {
+		if st.Key == key && (st.hidden == "" || (allowTranscode && st.hidden == "video")) {
 			pick = &st
 			break
 		}
