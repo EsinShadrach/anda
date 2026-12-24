@@ -60,12 +60,12 @@ func (s *Service) Run(ctx context.Context) {
 	s.queue = make(chan store.Media, 64)
 	go s.worker(ctx)
 	s.verifyReady(ctx)
+	s.resumeTorrents(ctx)
 	if s.LowRung {
 		s.rungs = make(chan int64, 256)
 		go s.rungWorker(ctx)
 		go s.queueAllRungs(ctx)
 	}
-	s.resumeTorrents(ctx)
 	t := time.NewTicker(rescanEvery)
 	defer t.Stop()
 	for {

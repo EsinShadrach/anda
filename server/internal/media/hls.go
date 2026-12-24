@@ -144,6 +144,41 @@ func transcodeThreads() string {
 	return strconv.Itoa(min(max(runtime.NumCPU(), 1), 2))
 }
 
+// fitWidth scales (w, h) down so width <= maxW, rounding both dimensions to even integers.
+func fitWidth(w, h, maxW int) (int, int) {
+	if w <= 0 || h <= 0 || w <= maxW {
+		return w, h
+	}
+	nw := maxW &^ 1
+	nh := int(float64(h)*float64(nw)/float64(w)+0.5) &^ 1
+	if nh < 2 {
+		nh = 2
+	}
+	return nw, nh
+}
+
+// transcodeFilter builds the ffmpeg -vf graph, always downscaling to <=1280px BEFORE
+// float32 HDR tone mapping (3840x1600 -> 1280x534 is ~9x fewer pixels and ~9x less RAM).
+func transcodeFilter(p probe) string {
+	nw, nh := fitWidth(p.Width, p.Height, 1280)
+	if isHDR(p) && hasZscale() {
+		if nw > 0 && nh > 0 && nw < p.Width {
+			return fmt.Sprintf("zscale=w=%d:h=%d:t=linear:npl=100,format=gbrpf32le,zscale=p=bt709,tonemap=tonemap=hable:desat=0,zscale=t=bt709:m=bt709:r=tv,format=yuv420p", nw, nh)
+		}
+		if p.Width == 0 {
+			return `scale=trunc(min(1280\,iw)/2)*2:-2,zscale=t=linear:npl=100,format=gbrpf32le,zscale=p=bt709,tonemap=tonemap=hable:desat=0,zscale=t=bt709:m=bt709:r=tv,format=yuv420p`
+		}
+		return "zscale=t=linear:npl=100,format=gbrpf32le,zscale=p=bt709,tonemap=tonemap=hable:desat=0,zscale=t=bt709:m=bt709:r=tv,format=yuv420p"
+	}
+	if nw > 0 && nh > 0 && nw < p.Width {
+		return fmt.Sprintf("scale=%d:%d,format=yuv420p", nw, nh)
+	}
+	if p.Width == 0 {
+		return `scale=trunc(min(1280\,iw)/2)*2:-2,format=yuv420p`
+	}
+	return "format=yuv420p"
+}
+
 func orNone(s string) string {
 	if s == "" {
 		return "missing"

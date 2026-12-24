@@ -293,6 +293,13 @@ func (s *Service) setTranscoding(id int64, v bool) {
 	}
 }
 
+func (s *Service) hasRunningTorrents() bool {
+	j := s.jobs()
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	return len(j.running) > 0
+}
+
 // removeTorrent drops a torrent from the engine once its film is prepared or abandoned.
 func (s *Service) removeTorrent(m store.Media) {
 	if m.InfoHash == "" || s.Torrent == nil {

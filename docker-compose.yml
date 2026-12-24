@@ -58,7 +58,7 @@ services:
     networks:
       default: {}                  # to reach the torrent engine
       edge: {}                     # to be reached by Caddy
-    mem_limit: 384m
+    mem_limit: 640m
 
   # Stremio's streaming server: downloads torrents on demand and serves files as seekable
   # HTTP streams to the API's ffmpeg. Internal only (default network, no ports).

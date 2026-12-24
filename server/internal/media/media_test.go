@@ -53,6 +53,12 @@ func TestOutputArgs(t *testing.T) {
 			t.Errorf("transcode args missing %q in\n%s", want, trans)
 		}
 	}
+	if nw, nh := fitWidth(3840, 1600, 1280); nw != 1280 || nh != 532 {
+		t.Errorf("fitWidth(3840, 1600) = %dx%d, want 1280x532", nw, nh)
+	}
+	if f := transcodeFilter(probe{Width: 3840, Height: 1600}); f != "scale=1280:532,format=yuv420p" {
+		t.Errorf("transcodeFilter SDR 4k = %q", f)
+	}
 	for title, want := range map[string]string{
 		"GalaxyRG - Spider-Man.Across.The.Spider-Verse.2023.1080p.WEBRip.1600MB.DD5.1.x264-GalaxyRG": "",
 		"Film.2019.720p.BluRay": "",

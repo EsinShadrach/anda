@@ -63,6 +63,15 @@ func (s *Service) rungWorker(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case id := <-s.rungs:
+			// Yield completely while any film is actively downloading or transcoding so the
+			// background 480p encode doesn't starve it on a small VM.
+			for s.hasRunningTorrents() {
+				select {
+				case <-ctx.Done():
+					return
+				case <-time.After(10 * time.Second):
+				}
+			}
 			if err := s.makeRung(ctx, id); err != nil && ctx.Err() == nil {
 				s.Log.Warn("low-quality copy", "media", id, "err", err)
 			}

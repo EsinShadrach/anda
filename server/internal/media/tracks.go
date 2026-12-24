@@ -62,11 +62,8 @@ func outputArgsWithVideo(p probe, playlistType string, transcode bool) []string 
 		args = append(args, "-c:v", "copy")
 	} else {
 		threads := transcodeThreads()
-		vf := `scale=trunc(min(1280\,iw)/2)*2:-2,format=yuv420p`
+		vf := transcodeFilter(p)
 		hdr := isHDR(p) && hasZscale()
-		if hdr {
-			vf = `zscale=t=linear:npl=100,format=gbrpf32le,zscale=p=bt709,tonemap=tonemap=hable:desat=0,zscale=t=bt709:m=bt709:r=tv,scale=trunc(min(1280\,iw)/2)*2:-2,format=yuv420p`
-		}
 		args = append(args,
 			"-filter_threads", threads,
 			"-vf", vf,
