@@ -145,3 +145,53 @@ func TestHandleMagnetAndTranscodeInclude(t *testing.T) {
 		t.Fatalf("prepare with transcode=1: status=%d got=%+v", r4.StatusCode, prep.got)
 	}
 }
+
+// A film added by magnet gets its poster and year from the catalog when its title names one.
+func TestMagnetPoster(t *testing.T) {
+	catalog := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/catalog/movie/top/search=dune.json", "/catalog/movie/top/search=Dune.json":
+			w.Write([]byte(`{"metas":[
+				{"id":"tt1","type":"movie","name":"Dune: Part Two","releaseInfo":"2024","poster":"https://img/2024.jpg"},
+				{"id":"tt2","type":"series","name":"Dune","releaseInfo":"2000","poster":"https://img/series.jpg"},
+				{"id":"tt3","type":"movie","name":"Dune","releaseInfo":"2021","poster":"https://img/2021.jpg"},
+				{"id":"tt4","type":"movie","name":"Dune","releaseInfo":"1984","poster":"https://img/1984.jpg"}]}`))
+		case "/catalog/movie/top/search=Blade Runner 2049.json":
+			w.Write([]byte(`{"metas":[{"id":"tt5","type":"movie","name":"Blade Runner 2049","releaseInfo":"2017","poster":"https://img/2049.jpg"}]}`))
+		case "/catalog/movie/top/search=Down.json":
+			http.Error(w, "down", http.StatusForbidden)
+		default:
+			w.Write([]byte(`{"metas":[{"id":"tt6","type":"movie","name":"Something Else","poster":"https://img/no.jpg"}]}`))
+		}
+	}))
+	defer catalog.Close()
+
+	prep := &magnetPreparer{}
+	s := &Service{
+		Catalog:      catalog.URL,
+		Media:        prep,
+		Authenticate: func(*http.Request) (store.User, error) { return store.User{ID: 1}, nil },
+		Log:          slog.New(slog.NewTextHandler(io.Discard, nil)),
+	}
+	mux := http.NewServeMux()
+	s.Register(mux)
+	for _, c := range []struct{ typed, title, id, poster, year string }{
+		{"dune", "Dune", "tt3", "https://img/2021.jpg", "2021"},
+		{"Dune (1984)", "Dune", "tt4", "https://img/1984.jpg", "1984"},
+		{"Dune 1999", "Dune 1999", "", "", ""}, // no such film: not the wrong poster
+		{"Blade Runner 2049", "Blade Runner 2049", "tt5", "https://img/2049.jpg", "2017"},
+		{"Home video", "Home video", "", "", ""},
+		{"Down", "Down", "", "", ""}, // the catalog failing doesn't stop the film
+	} {
+		prep.got = nil
+		body, _ := json.Marshal(map[string]any{"magnet": strings.Repeat("ab", 20), "title": c.typed})
+		w := httptest.NewRecorder()
+		mux.ServeHTTP(w, httptest.NewRequest("POST", "/api/library/magnet", bytes.NewReader(body)))
+		if w.Code != http.StatusAccepted || prep.got == nil {
+			t.Fatalf("%q: status %d %s", c.typed, w.Code, w.Body)
+		}
+		if g := prep.got; g.Title != c.title || g.CatalogID != c.id || g.Poster != c.poster || g.Year != c.year {
+			t.Errorf("%q: got %+v", c.typed, *g)
+		}
+	}
+}

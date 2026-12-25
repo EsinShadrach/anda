@@ -1,6 +1,7 @@
 package library
 
 import (
+	"context"
 	"encoding/base32"
 	"encoding/hex"
 	"encoding/json"
@@ -9,6 +10,8 @@ import (
 	"net/url"
 	"regexp"
 	"strings"
+	"time"
+	"unicode"
 
 	"anda/internal/httpx"
 	"anda/internal/media"
@@ -21,6 +24,8 @@ const maxMagnetTrackers = 20
 var (
 	hexHashRE    = regexp.MustCompile(`^[0-9a-fA-F]{40}$`)
 	base32HashRE = regexp.MustCompile(`^[A-Za-z2-7]{32}$`)
+	// "Dune 2021", "Dune (2021)"
+	titleYearRE = regexp.MustCompile(`^(.*\S)\s+[(\[]?((?:19|20)\d{2})[)\]]?$`)
 )
 
 // ParsedMagnet is the validated content of a magnet link or raw info hash.
@@ -128,6 +133,55 @@ func cleanDisplayName(dn string) string {
 	return out
 }
 
+// findByName looks a film up in the catalog by the name someone gave it, with or without its
+// year. Only the exact name counts (ignoring case and punctuation): no poster is better than
+// the wrong film's. It returns an empty Meta when nothing matches or the catalog is down.
+func (s *Service) findByName(ctx context.Context, title string) Meta {
+	if s.Catalog == "" {
+		return Meta{}
+	}
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	// The whole title first: "Blade Runner 2049" is a name, not a film from 2049.
+	if m, ok := s.searchExact(ctx, title, ""); ok {
+		return m
+	}
+	if p := titleYearRE.FindStringSubmatch(title); p != nil {
+		if m, ok := s.searchExact(ctx, p[1], p[2]); ok {
+			return m
+		}
+	}
+	return Meta{}
+}
+
+func (s *Service) searchExact(ctx context.Context, name, year string) (Meta, bool) {
+	want := plainName(name)
+	if want == "" {
+		return Meta{}, false
+	}
+	metas, err := s.addons.search(ctx, s.Catalog, name)
+	if err != nil {
+		s.Log.Warn("catalog search for a magnet", "err", err)
+		return Meta{}, false
+	}
+	for _, m := range metas {
+		if (m.Type == "" || m.Type == "movie") && validID(m.ID) && plainName(m.Name) == want && (year == "" || m.year() == year) {
+			return m, true
+		}
+	}
+	return Meta{}, false
+}
+
+// plainName is a film's name as compared: lower case, letters and digits only.
+func plainName(s string) string {
+	return strings.Map(func(r rune) rune {
+		if unicode.IsLetter(r) || unicode.IsDigit(r) {
+			return unicode.ToLower(r)
+		}
+		return -1
+	}, s)
+}
+
 type magnetRequest struct {
 	Magnet    string `json:"magnet"`
 	Title     string `json:"title"`
@@ -164,20 +218,24 @@ func (s *Service) handleMagnet(w http.ResponseWriter, r *http.Request) {
 	if title == "" {
 		title = parsed.Title
 	}
+	// The catalog gives the film its poster and year (for the room and its invite card).
+	var m Meta
+	catalogID := req.CatalogID
+	switch {
+	case catalogID != "":
+		m, _ = s.meta(r.Context(), catalogID)
+	case title != "":
+		if m = s.findByName(r.Context(), title); m.ID != "" {
+			catalogID, title = m.ID, m.Name
+		}
+	}
 	if title == "" {
 		title = "Magnet " + parsed.InfoHash[:8]
 	}
 
-	var poster, year string
-	if req.CatalogID != "" {
-		if m, err := s.meta(r.Context(), req.CatalogID); err == nil {
-			poster, year = m.Poster, m.year()
-		}
-	}
-
 	film, err := s.Media.PrepareTorrent(r.Context(), store.TorrentMedia{
-		Title: title, CatalogID: req.CatalogID, InfoHash: parsed.InfoHash, FileIdx: req.FileIdx,
-		Poster: poster, Year: year,
+		Title: title, CatalogID: catalogID, InfoHash: parsed.InfoHash, FileIdx: req.FileIdx,
+		Poster: m.Poster, Year: m.year(),
 	}, parsed.Trackers)
 	if errors.Is(err, media.ErrIncompatible) {
 		httpx.Error(w, http.StatusUnprocessableEntity, "incompatible", "No playable video stream was found in that release.")

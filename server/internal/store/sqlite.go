@@ -387,10 +387,14 @@ func (s *SQLite) UpsertTorrentMedia(ctx context.Context, t TorrentMedia) (Media,
 		sum := sha256.Sum256([]byte(t.SourceURL))
 		path = "url/" + hex.EncodeToString(sum[:12])
 	}
+	// Added again, a film keeps its details, unless it was never matched to the catalog and
+	// now is: then it gets its proper name, poster and year.
 	_, err := s.db.ExecContext(ctx, `
 		INSERT INTO media (title, size_bytes, status, path, source, catalog_id, info_hash, file_idx, source_url, poster, year)
 		VALUES (?, ?, 'downloading', ?, 'torrent', NULLIF(?, ''), NULLIF(?, ''), ?, NULLIF(?, ''), NULLIF(?, ''), NULLIF(?, ''))
-		ON CONFLICT (path) DO NOTHING`,
+		ON CONFLICT (path) DO UPDATE SET title = excluded.title, catalog_id = excluded.catalog_id,
+			poster = excluded.poster, year = excluded.year
+		WHERE media.catalog_id IS NULL AND excluded.catalog_id IS NOT NULL`,
 		t.Title, t.SizeBytes, path, t.CatalogID, t.InfoHash, t.FileIdx, t.SourceURL, t.Poster, t.Year)
 	if err != nil {
 		return Media{}, err

@@ -488,6 +488,9 @@ function MagnetDetail({ onPick, className }: { onPick: (id: number) => void; cla
           </label>
         </div>
         <p className="text-[12px] leading-relaxed text-fog-600">
+          Use the film&rsquo;s name as the title and Anda adds its poster. If there are several by that name, add the year: Dune 2021.
+        </p>
+        <p className="text-[12px] leading-relaxed text-fog-600">
           Tip: a local URL like <span className="font-mono">localhost:11470/&lt;hash&gt;/0</span> only works on your own computer — paste the magnet link or the 40-character hash instead.
         </p>
       </div>
