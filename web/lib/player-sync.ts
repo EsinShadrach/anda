@@ -140,17 +140,22 @@ export class PlayerSync {
     const v = this.video;
     if (!v) return;
     this.unlocking = true;
+    let allowed = true;
     try {
       await v.play();
+    } catch (err) {
+      // While the start of the film is still loading, play() is pending, and the loop below
+      // pauses the video before it settles. That AbortError is our own doing: the tap still
+      // counts. (If the browser does refuse sound later, onBlocked asks for another tap.)
+      allowed = err instanceof DOMException && err.name === "AbortError";
+    }
+    if (allowed) {
       this.unlocked = true;
       this.patch({ needsTap: false });
-    } catch {
-      return;
-    } finally {
-      // Hand straight back to the room: this pauses again if the room is paused.
-      this.reconcile();
-      this.unlocking = false;
     }
+    // Hand straight back to the room: this pauses again if the room is paused.
+    this.reconcile();
+    this.unlocking = false;
   }
 
   setVolume(volume: number) {
