@@ -257,9 +257,23 @@ func (s *Service) remuxLive(ctx context.Context, id int64, url, dir string, p pr
 	if err := cmd.Start(); err != nil {
 		return err
 	}
+	kbps := p.Kbps
+	if transcode {
+		kbps = transcodeKbps // the source's own bitrate says nothing about the new video's
+	}
 	sc := bufio.NewScanner(stdout)
+	listed := false
 	for sc.Scan() {
 		if v, ok := strings.CutPrefix(sc.Text(), "out_time_us="); ok {
+			// Players open the master playlist once enough of the film is prepared, so it
+			// goes in with the first segments, and nothing counts as prepared before it.
+			if !listed {
+				_, err := writeMaster(ctx, dir, kbps)
+				listed = err == nil
+			}
+			if !listed {
+				continue
+			}
 			if us, err := strconv.ParseInt(v, 10, 64); err == nil && us > 0 {
 				s.setPrepared(id, float64(us)/1e6)
 			}
@@ -271,6 +285,9 @@ func (s *Service) remuxLive(ctx context.Context, id int64, url, dir string, p pr
 			msg = msg[:300]
 		}
 		return fmt.Errorf("ffmpeg: %w: %s", err, msg)
+	}
+	if _, err := writeMaster(ctx, dir, kbps); err != nil { // now with measured bitrates
+		return fmt.Errorf("master playlist: %w", err)
 	}
 	return nil
 }

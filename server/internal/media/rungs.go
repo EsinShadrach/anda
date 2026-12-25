@@ -3,10 +3,7 @@ package media
 import (
 	"bufio"
 	"context"
-	"encoding/json"
-	"errors"
 	"fmt"
-	"math"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -42,6 +39,7 @@ const (
 	rungMinKbps     = 2000 // video bitrate above which a film gets a low rung
 	rungLongSegment = 3.0  // average original segment (s) above which it gets one for fast starts
 	rungKeyEvery    = 2.0  // seconds between the rung's keyframes (= its segment length)
+	rungMaxSegment  = 3.0  // the longest segment that leaves, just before an original boundary
 	rungHeight      = 480
 	rungMaxrate     = 900 // kbit/s ceiling for the low rung's video
 )
@@ -99,7 +97,7 @@ func (s *Service) makeRung(ctx context.Context, id int64) error {
 	if old, _, err := readPlaylist(filepath.Join(dir, "stream_l.m3u8")); err == nil {
 		// Rungs made before fast starts followed the original's keyframes (6-15s segments):
 		// redo those with 2s keyframes; anything else is done.
-		if slices.Max(append(old, 0)) <= rungKeyEvery+0.5 {
+		if slices.Max(append(old, 0)) <= rungMaxSegment+0.1 {
 			return nil
 		}
 		upgrade = true
@@ -203,16 +201,10 @@ func (s *Service) makeRung(ctx context.Context, id int64) error {
 			}
 		}
 	}
-	lw, lh, _ := videoSize(ctx, filepath.Join(dir, "init_l.mp4"))
-	// The playlist, not init_l.mp4 alone: ffprobe reports level -99 without any samples.
-	codec, _ := avcCodec(ctx, filepath.Join(dir, "stream_l.m3u8"))
-	lowKbps := float64(dirSizeMatching(dir, "seg_l_")) * 8 / total / 1000
-	peak := peakKbps(dir, "seg_l_", lowSegs)
-	if err := addVariant(filepath.Join(dir, "index.m3u8"), variant{
-		uri: "stream_l.m3u8", width: lw, height: lh, codec: codec, avgKbps: lowKbps, peakKbps: peak,
-	}); err != nil {
-		return err
+	if _, err := writeMaster(ctx, dir, 0); err != nil {
+		return fmt.Errorf("master playlist: %w", err)
 	}
+	lowKbps, _ := bitrates(dir, "seg_l_", lowSegs)
 	log.Info("low-quality copy ready", "took", time.Since(start).Round(time.Second), "low_kbps", int(lowKbps))
 	return nil
 }
@@ -277,19 +269,6 @@ func dirSizeMatching(dir, prefix string) int64 {
 	return n
 }
 
-// peakKbps is the highest single-segment bitrate, which HLS's BANDWIDTH should reflect.
-func peakKbps(dir, prefix string, durs []float64) float64 {
-	peak := 0.0
-	for i, d := range durs {
-		info, err := os.Stat(filepath.Join(dir, fmt.Sprintf("%s%05d.m4s", prefix, i)))
-		if err != nil || d <= 0 {
-			continue
-		}
-		peak = math.Max(peak, float64(info.Size())*8/d/1000)
-	}
-	return peak
-}
-
 func videoSize(ctx context.Context, path string) (int, int, error) {
 	out, err := exec.CommandContext(ctx, "ffprobe", "-v", "error", "-select_streams", "v:0",
 		"-show_entries", "stream=width,height", "-of", "csv=p=0:s=x", path).Output()
@@ -301,79 +280,4 @@ func videoSize(ctx context.Context, path string) (int, int, error) {
 		return 0, 0, err
 	}
 	return w, h, nil
-}
-
-// avcCodec is the RFC 6381 codec string (avc1.PPCCLL) for an H.264 file, which players use
-// to check they can decode a variant before picking it.
-func avcCodec(ctx context.Context, path string) (string, error) {
-	out, err := exec.CommandContext(ctx, "ffprobe", "-v", "error", "-select_streams", "v:0",
-		"-show_entries", "stream=profile,level", "-of", "json", path).Output()
-	if err != nil {
-		return "", err
-	}
-	var raw struct {
-		Streams []struct {
-			Profile string `json:"profile"`
-			Level   int    `json:"level"`
-		} `json:"streams"`
-	}
-	if json.Unmarshal(out, &raw) != nil || len(raw.Streams) == 0 {
-		return "", errors.New("no video stream")
-	}
-	pc := map[string]string{"High": "6400", "Main": "4d40", "Baseline": "42e0", "Constrained Baseline": "42e0"}[raw.Streams[0].Profile]
-	if pc == "" {
-		pc = "6400"
-	}
-	level := raw.Streams[0].Level
-	if level <= 0 || level > 62 {
-		level = 31 // unknown: 3.1 covers 480p comfortably
-	}
-	return fmt.Sprintf("avc1.%s%02x", pc, level), nil
-}
-
-type variant struct {
-	uri               string
-	width, height     int
-	codec             string
-	avgKbps, peakKbps float64
-}
-
-// addVariant lists another video rung in a master playlist, sharing the original's audio
-// group, and writes it atomically so a player never reads half a file.
-func addVariant(master string, v variant) error {
-	b, err := os.ReadFile(master)
-	if err != nil {
-		return err
-	}
-	text := string(b)
-	if strings.Contains(text, "\n"+v.uri) {
-		return nil
-	}
-	// The original's STREAM-INF tells us its audio group and audio codec.
-	audioGroup, audioCodec := "", ""
-	for _, line := range strings.Split(text, "\n") {
-		if !strings.HasPrefix(line, "#EXT-X-STREAM-INF:") {
-			continue
-		}
-		if i := strings.Index(line, `AUDIO="`); i >= 0 {
-			audioGroup = line[i+7:]
-			audioGroup = audioGroup[:strings.Index(audioGroup, `"`)]
-		}
-		if strings.Contains(line, "mp4a.40.2") {
-			audioCodec = ",mp4a.40.2"
-		}
-		break
-	}
-	const audioKbps = 160
-	attrs := fmt.Sprintf("BANDWIDTH=%d,AVERAGE-BANDWIDTH=%d,RESOLUTION=%dx%d,CODECS=\"%s%s\"",
-		int((v.peakKbps+audioKbps)*1000), int((v.avgKbps+audioKbps)*1000), v.width, v.height, v.codec, audioCodec)
-	if audioGroup != "" {
-		attrs += fmt.Sprintf(`,AUDIO="%s"`, audioGroup)
-	}
-	text = strings.TrimRight(text, "\n") + "\n#EXT-X-STREAM-INF:" + attrs + "\n" + v.uri + "\n"
-	tmp := master + ".tmp"
-	if err := os.WriteFile(tmp, []byte(text), 0o644); err != nil {
-		return err
-	}
-	return os.Rename(tmp, master)
 }

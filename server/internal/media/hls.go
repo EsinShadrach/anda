@@ -32,6 +32,7 @@ type probe struct {
 	Audio          []streamInfo
 	Subs           []streamInfo
 	Duration       float64
+	Kbps           float64 // the whole file's bitrate; 0 if unknown
 }
 
 // netProtocols limits ffmpeg to plain network reads for URL inputs, so a crafted source
@@ -65,6 +66,7 @@ func runProbe(ctx context.Context, path string) (probe, error) {
 		} `json:"streams"`
 		Format struct {
 			Duration string `json:"duration"`
+			BitRate  string `json:"bit_rate"`
 		} `json:"format"`
 	}
 	if err := json.Unmarshal(out, &raw); err != nil {
@@ -95,6 +97,8 @@ func runProbe(ctx context.Context, path string) (probe, error) {
 		}
 	}
 	p.Duration, _ = strconv.ParseFloat(raw.Format.Duration, 64)
+	bps, _ := strconv.ParseFloat(raw.Format.BitRate, 64)
+	p.Kbps = bps / 1000
 	return p, nil
 }
 
@@ -223,6 +227,10 @@ func remux(ctx context.Context, src, dst string, p probe, transcode bool) error 
 			msg = msg[:300]
 		}
 		return fmt.Errorf("ffmpeg: %w: %s", err, msg)
+	}
+	if _, err := writeMaster(ctx, tmp, p.Kbps); err != nil {
+		os.RemoveAll(tmp)
+		return fmt.Errorf("master playlist: %w", err)
 	}
 	if err := os.RemoveAll(dst); err != nil {
 		return err

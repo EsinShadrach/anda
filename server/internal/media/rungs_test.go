@@ -120,9 +120,11 @@ func TestLowRung(t *testing.T) {
 		t.Fatalf("master lists the rung %d times", strings.Count(string(again), "stream_l.m3u8"))
 	}
 
-	// Running again changes nothing.
+	// Running again changes nothing. (The redone rung's bitrates can differ slightly from the
+	// first one's, so compare with the playlist as the redo left it.)
+	redoneMaster, _ := os.ReadFile(filepath.Join(heavy, "index.m3u8"))
 	s.makeRung(context.Background(), 1)
-	if again, _ := os.ReadFile(filepath.Join(heavy, "index.m3u8")); string(again) != string(master) {
+	if again, _ := os.ReadFile(filepath.Join(heavy, "index.m3u8")); string(again) != string(redoneMaster) {
 		t.Fatal("second run changed the master playlist")
 	}
 

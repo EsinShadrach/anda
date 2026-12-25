@@ -34,12 +34,14 @@ func TestOutputArgs(t *testing.T) {
 		"-c:a:0 aac -b:a:0 160k -ac:a:0 2", // TrueHD becomes AAC stereo
 		"-c:a:1 copy",                      // AAC is copied
 		"v:0,agroup:aud,name:v a:0,agroup:aud,name:a0,language:en,default:yes a:1,agroup:aud,name:a1,language:fr",
-		"-master_pl_name index.m3u8",
 		"-map 0:s:1 -c:s webvtt -f webvtt sub_0.vtt",
 	} {
 		if !strings.Contains(got, want) {
 			t.Errorf("missing %q in\n%s", want, got)
 		}
+	}
+	if strings.Contains(got, "-master_pl_name") {
+		t.Error("ffmpeg should leave the master playlist to writeMaster")
 	}
 	if strings.Contains(got, "0:s:0") {
 		t.Error("image subtitles should be skipped")

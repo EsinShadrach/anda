@@ -39,8 +39,12 @@ type streamInfo struct {
 
 var textSubs = map[string]bool{"subrip": true, "srt": true, "ass": true, "ssa": true, "mov_text": true, "webvtt": true, "text": true}
 
-// outputArgs maps and encodes the streams into the HLS layout above, plus a WebVTT output
-// per text subtitle. playlistType is "vod" (a finished file) or "event" (still arriving).
+// transcodeKbps caps re-encoded video's bitrate.
+const transcodeKbps = 2500
+
+// outputArgs maps and encodes the streams into the HLS layout above, except the master
+// playlist (see writeMaster), plus a WebVTT output per text subtitle. playlistType is "vod"
+// (a finished file) or "event" (still arriving).
 func outputArgs(p probe, playlistType string) []string {
 	return outputArgsWithVideo(p, playlistType, false)
 }
@@ -69,7 +73,7 @@ func outputArgsWithVideo(p probe, playlistType string, transcode bool) []string 
 			"-vf", vf,
 			"-c:v", "libx264", "-preset", "ultrafast", "-crf", "24",
 			"-profile:v", "high", "-pix_fmt", "yuv420p",
-			"-maxrate", "2500k", "-bufsize", "5000k",
+			"-maxrate", fmt.Sprintf("%dk", transcodeKbps), "-bufsize", fmt.Sprintf("%dk", 2*transcodeKbps),
 			"-g", "48", "-keyint_min", "48", "-sc_threshold", "0",
 			"-threads", threads,
 		)
@@ -111,7 +115,6 @@ func outputArgsWithVideo(p probe, playlistType string, transcode bool) []string 
 		"-hls_segment_type", "fmp4",
 		"-hls_fmp4_init_filename", "init_%v.mp4",
 		"-hls_segment_filename", "seg_%v_%05d.m4s",
-		"-master_pl_name", "index.m3u8",
 		"-var_stream_map", streamMap,
 		"stream_%v.m3u8",
 	)

@@ -45,6 +45,7 @@ One VM of its own, no domain:
 
 - **Networking:** only `caddy` publishes HTTP ports, and only `livekit` publishes others (UDP 7882, TCP 7881, UDP 3478), because WebRTC media can't go through Caddy. Caddy reaches services over the `edge` network; `torrent` stays off it.
 - **Memory limits:** set `mem_limit` on every service. Measured idle after the move: ~260 MB in containers, ~1.3 GB available on the VM.
+- **Master playlists:** `media/master.go` writes `index.m3u8`, not ffmpeg. The VM's ffmpeg (6.1) leaves the video out, or lists it at the wrong bitrate, when an MKV doesn't state one; newer versions on a Mac don't, so test playlist changes in the server image.
 - **CPU:** one vCPU, so keep background work light. The 480p rung encode runs one film at a time at nice 19, and will use whatever CPU is idle.
 - **Builds happen on the dev machine, not the VM.** `deploy.sh` cross-compiles Go (`CGO_ENABLED=0 GOOS=linux GOARCH=amd64`) to `server/bin/anda` and builds `web/out/`; the Dockerfile only copies those in. The Mac has no Docker.
 - **`deploy.sh`:** `HOST`, `KEY`, `VM` and `DOMAIN` can be overridden. It builds, opens SSH, syncs with `rsync --delete` (never `.env` or `*.db*`), writes `LIVEKIT_NODE_IP` and `ANDA_DOMAIN` into `~/anda/.env`, then runs `docker compose up -d --build --remove-orphans` and reloads Caddy.

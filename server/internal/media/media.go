@@ -60,6 +60,7 @@ func (s *Service) Run(ctx context.Context) {
 	s.queue = make(chan store.Media, 64)
 	go s.worker(ctx)
 	s.verifyReady(ctx)
+	s.repairMasters(ctx)
 	s.resumeTorrents(ctx)
 	if s.LowRung {
 		s.rungs = make(chan int64, 256)
